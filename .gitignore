@@ -6,4 +6,5 @@ __pycache__/
 *.py[cod]
 backend/models/
 artifacts/forecast_worker/
+.cache/
 data/forecast_demo.csv

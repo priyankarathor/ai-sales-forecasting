@@ -13,6 +13,7 @@ from routes.predictions import router as predictions_router
 from routes.monthly_data import router as monthly_data_router
 from routes.monthly_ml import router as monthly_ml_router
 from routes.monthly_read import router as monthly_read_router
+from routes.planning import router as planning_router
 
 app = FastAPI(
     title="AI Sales Forecasting API"
@@ -21,7 +22,7 @@ app = FastAPI(
 # React/Vite local origins allow karein; custom origins CORS_ORIGINS mein dein.
 app.add_middleware(CORSMiddleware, allow_origins=[origin.strip() for origin in os.getenv(
     "CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173"
-).split(",") if origin.strip()], allow_methods=["GET", "POST", "OPTIONS"], allow_headers=["Content-Type", "Authorization", "X-Tenant-Key"])
+).split(",") if origin.strip()], allow_methods=["GET", "POST", "PUT", "OPTIONS"], allow_headers=["Content-Type", "Authorization", "X-Tenant-Key"])
 
 app.include_router(product_router)
 app.include_router(sales_router)
@@ -33,6 +34,7 @@ app.include_router(predictions_router)
 app.include_router(monthly_data_router)
 app.include_router(monthly_ml_router)
 app.include_router(monthly_read_router)
+app.include_router(planning_router)
 
 
 @app.get("/health/live", tags=["Health"])

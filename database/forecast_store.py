@@ -35,6 +35,22 @@ upload_configs = Table("upload_configs", metadata,
     Column("tenant_id", String, primary_key=True), Column("load_id", String, primary_key=True),
     Column("config", JSON, nullable=False),
     ForeignKeyConstraint(["tenant_id", "load_id"], ["sales_loads.tenant_id", "sales_loads.load_id"]))
+products = Table("tenant_products", metadata,
+    Column("tenant_id", String, primary_key=True), Column("product_id", String, primary_key=True),
+    Column("product_name", String, nullable=False), Column("details", JSON, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    ForeignKeyConstraint(["tenant_id"], ["tenants.tenant_id"]))
+tenant_mappings = Table("tenant_mappings", metadata,
+    Column("tenant_id", String, primary_key=True), Column("mapping_name", String, primary_key=True),
+    Column("config", JSON, nullable=False), Column("updated_at", DateTime(timezone=True), nullable=False),
+    ForeignKeyConstraint(["tenant_id"], ["tenants.tenant_id"]))
+training_jobs = Table("training_jobs", metadata,
+    Column("job_id", String, primary_key=True), Column("tenant_id", String, nullable=False),
+    Column("load_id", String, nullable=False), Column("status", String, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("result", JSON),
+    ForeignKeyConstraint(["tenant_id", "load_id"], ["sales_loads.tenant_id", "sales_loads.load_id"]))
 sales = Table("sales", metadata,
     Column("tenant_id", String, primary_key=True), Column("sale_date", Date, primary_key=True),
     Column("product_id", String, primary_key=True), Column("region", String, primary_key=True),
@@ -65,6 +81,9 @@ class ForecastStore:
         self.engine = create_engine(url, pool_pre_ping=True)
 
     def create_schema(self):
+        # Import add-on tables before create_all so existing databases receive
+        # the additive CRM and operations tables during the explicit init step.
+        from database import planning_store  # noqa: F401
         metadata.create_all(self.engine)
 
     @contextmanager
@@ -113,6 +132,75 @@ class ForecastStore:
             return conn.execute(select(upload_configs.c.config).where(
                 upload_configs.c.tenant_id == tenant_id,
                 upload_configs.c.load_id == load_id)).scalar_one_or_none()
+
+    def save_mapping(self, tenant_id, mapping_name, config):
+        with self.engine.begin() as conn:
+            exists = conn.execute(select(tenant_mappings.c.mapping_name).where(
+                tenant_mappings.c.tenant_id == tenant_id,
+                tenant_mappings.c.mapping_name == mapping_name)).first()
+            values = {"config": config, "updated_at": datetime.now(timezone.utc)}
+            if exists:
+                conn.execute(update(tenant_mappings).where(
+                    tenant_mappings.c.tenant_id == tenant_id,
+                    tenant_mappings.c.mapping_name == mapping_name).values(**values))
+            else:
+                conn.execute(insert(tenant_mappings).values(
+                    tenant_id=tenant_id, mapping_name=mapping_name, **values))
+        return {"tenant_id": tenant_id, "mapping_name": mapping_name, **config}
+
+    def list_mappings(self, tenant_id):
+        with self.engine.connect() as conn:
+            return [dict(row) for row in conn.execute(select(tenant_mappings).where(
+                tenant_mappings.c.tenant_id == tenant_id).order_by(tenant_mappings.c.mapping_name)
+                ).mappings()]
+
+    def get_mapping(self, tenant_id, mapping_name):
+        with self.engine.connect() as conn:
+            return conn.execute(select(tenant_mappings.c.config).where(
+                tenant_mappings.c.tenant_id == tenant_id,
+                tenant_mappings.c.mapping_name == mapping_name)).scalar_one_or_none()
+
+    def add_product(self, tenant_id, product_id, product_name, details=None):
+        with self.engine.begin() as conn:
+            conn.execute(insert(products).values(tenant_id=tenant_id, product_id=product_id,
+                product_name=product_name, details=details or {}, created_at=datetime.now(timezone.utc)))
+        return {"tenant_id": tenant_id, "product_id": product_id,
+                "product_name": product_name, "details": details or {}}
+
+    def list_products(self, tenant_id, limit=100, offset=0):
+        with self.engine.connect() as conn:
+            return [dict(row) for row in conn.execute(select(products).where(
+                products.c.tenant_id == tenant_id).order_by(products.c.product_id)
+                .limit(limit).offset(offset)).mappings()]
+
+    def enqueue_training(self, tenant_id, load_id, job_id):
+        now = datetime.now(timezone.utc)
+        with self.engine.begin() as conn:
+            conn.execute(insert(training_jobs).values(job_id=job_id, tenant_id=tenant_id,
+                load_id=load_id, status="queued", created_at=now, updated_at=now))
+
+    def get_training_job(self, tenant_id, job_id):
+        with self.engine.connect() as conn:
+            row = conn.execute(select(training_jobs).where(
+                training_jobs.c.tenant_id == tenant_id, training_jobs.c.job_id == job_id)).mappings().first()
+            return dict(row) if row else None
+
+    def claim_training_job(self):
+        """Atomically claim one pending job; concurrent PostgreSQL workers skip locked rows."""
+        with self.engine.begin() as conn:
+            query = select(training_jobs).where(training_jobs.c.status == "queued").order_by(
+                training_jobs.c.created_at, training_jobs.c.job_id).limit(1).with_for_update(skip_locked=True)
+            job = conn.execute(query).mappings().first()
+            if job is None:
+                return None
+            conn.execute(update(training_jobs).where(training_jobs.c.job_id == job["job_id"])
+                         .values(status="running", updated_at=datetime.now(timezone.utc)))
+            return dict(job)
+
+    def finish_training_job(self, job_id, status, result):
+        with self.engine.begin() as conn:
+            conn.execute(update(training_jobs).where(training_jobs.c.job_id == job_id).values(
+                status=status, result=result, updated_at=datetime.now(timezone.utc)))
 
     def list_loads(self, tenant_id, limit=100, offset=0):
         with self.engine.connect() as conn:

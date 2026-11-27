@@ -114,12 +114,14 @@ Features include product/region, shifted lags, shifted rolling means, and calend
 values. Prices, profit and website traffic are excluded from this initial model,
 so no unknown future actual values enter inference.
 
-Configured RandomForest, HistGradientBoosting, and optional XGBoost candidates
-are compared on multiple earlier rolling-origin folds. Each fold predicts the
-entire configured horizon recursively. The last horizon remains untouched
-during candidate selection, then gates the winning candidate against a recursive
-seasonal-naive baseline. No random split is used. WAPE is the selection/gate
-metric; MAE and RMSE are also recorded. WAPE is stored as a ratio (0.10 = 10%).
+Configured Linear, Ridge, RandomForest, HistGradientBoosting, optional XGBoost,
+and an equal-weight Linear + HistGradientBoosting + XGBoost voting ensemble are
+compared on multiple earlier rolling-origin folds. Each fold predicts the
+entire configured horizon recursively. The last horizon reports the candidates'
+metrics and gates the fold-selected winner against a recursive seasonal-naive
+baseline. No random split is used. WAPE is the selection/gate metric; MAE, RMSE,
+MAPE, R2, and fold-to-fold WAPE mean/std are also recorded. WAPE is stored as a
+ratio (0.10 = 10%).
 All-zero evaluation windows have undefined WAPE and cannot justify promotion.
 Missing XGBoost logs a warning and skips that candidate.
 

@@ -1,4 +1,4 @@
-# Local PostgreSQL: company registration, CSV and predictions
+# Local PostgreSQL: company registration, products, uploads and predictions
 
 The SQL API uses the existing forecasting worker. MongoDB APIs remain separate.
 SQLAlchemy and psycopg are installed by the `forecast-worker` extra. Run from
@@ -47,12 +47,37 @@ data. Tenant IDs already created by the CLI cannot be claimed by registration.
 This registers a company and issues a company key; it does not create individual
 user accounts or implement password login/key recovery.
 
-## Upload a complete sales CSV
+## Add products and reusable column mappings
+
+Use authenticated tenant endpoints to maintain the company's catalog:
+
+```http
+POST /sql/tenants/acme/products
+Content-Type: application/json
+X-Tenant-Key: ...
+
+{"product_id":"P-001","product_name":"Widget","details":{"category":"Tools"}}
+```
+
+`GET /sql/tenants/acme/products` lists only that company's products. Product IDs
+are scoped to a tenant, so different companies may use the same ID.
+
+Save a column mapping with `POST /sql/tenants/acme/mappings`:
+
+```json
+{"mapping_name":"Hindi monthly sales","options":{"mapping":{"date":"तारीख","product":"उत्पाद कोड","region":"क्षेत्र","quantity":"बिकी मात्रा"},"frequency":"MS","candidate_models":["random_forest"]}}
+```
+
+Retrieve mappings with `GET /sql/tenants/acme/mappings`. Mapping values must
+match spreadsheet headers exactly; the mapping does not translate product IDs.
+
+## Upload a complete sales CSV or XLSX
 
 `POST /sql/tenants/acme/upload-csv` is multipart form-data:
 
-- `file`: a UTF-8 `.csv` file, at most 10 MiB.
+- `file`: a UTF-8 `.csv` or `.xlsx` file, at most 10 MiB. XLSX reads the first worksheet.
 - `options`: JSON text, default `{}`.
+- `mapping_name`: optional saved mapping name. Per-upload options override saved settings.
 
 Default columns are `sale_date`, `product_id`, `region`, `quantity_sold`.
 Dates may be daily (`frequency: D`) or monthly (`frequency: MS`, the default).
@@ -90,24 +115,28 @@ are normalized into `sales`; extra columns are not automatically model inputs.
 Invalid rows or missing periods return 422 with a `load_id`; raw data and the
 failure report remain saved, and previous clean sales remain intact.
 
-## Train and save predictions
+## Run the persistent training worker
 
-A successful upload returns `load_id` and the exact training command. Run it
-from the second terminal on the same computer/database:
+Start a persistent worker process against the same PostgreSQL database and
+model artifact storage as the API:
 
 ```powershell
-.\.venv\Scripts\python.exe -m ml.forecasting.worker run-upload --tenant-id acme --load-id LOAD_ID
+\.venv\Scripts\python.exe -m ml.forecasting.worker work
 ```
 
-Training reads the saved upload configuration and snapshot. It evaluates the
+Each valid upload queues a tenant-scoped training job. Check it using
+`GET /sql/tenants/acme/training-jobs/JOB_ID` with the company's API key. The
+worker reads the saved upload configuration and snapshot. It evaluates the
 configured models, including sklearn `HistGradientBoostingRegressor` (`hist_gb`).
 Monthly defaults require at least 27 complete observed months per series, with
 aligned histories; daily defaults require at least 22 complete days.
 Only a model beating the seasonal baseline on the final holdout is promoted.
-A rejected run is saved in `model_runs` and produces no new forecasts.
-Successful runs save models under `backend/models/acme/VERSION/` and versioned
-predictions in the SQL `forecasts` table. Training is a CLI/worker operation,
-not an HTTP request or an in-process background task.
+When the selected model fails that gate, its forecast is still saved for review
+and the run is marked `unvalidated`, not promoted. The predictions endpoint
+returns forecasts from both promoted and unvalidated runs, so check run status
+before relying on a forecast. Runs save models under `backend/models/acme/VERSION/`
+and versioned predictions in the SQL `forecasts` table. Training is a CLI/worker
+operation, not an HTTP request or an in-process background task.
 
 ## Read all details and predictions
 
@@ -119,10 +148,12 @@ All these endpoints require the company's `X-Tenant-Key` header:
 | `GET /sql/tenants/acme/loads/LOAD_ID/raw` | Original CSV rows with every column |
 | `GET /sql/tenants/acme/runs` | Training runs and evaluation metadata |
 | `GET /sql/tenants/acme/predictions` | Saved versioned predictions |
+| `GET /sql/tenants/acme/training-jobs/JOB_ID` | Status/result for one queued training job |
 
 Lists accept `limit` (1–1000, default 100) and `offset` (default 0).
 Predictions also accept `run_id` to select one model version. An empty list means
-no matching saved predictions; uploading alone does not train a model.
+no matching saved predictions. A running persistent worker is required to
+process queued training jobs; use one worker process for this initial version.
 
 ## Verify offline
 

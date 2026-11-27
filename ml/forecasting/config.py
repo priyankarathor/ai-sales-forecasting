@@ -13,7 +13,7 @@ class TenantConfig:
     frequency: str = "MS"
     horizon: int = 3
     backtest_folds: int = 2
-    candidate_models: tuple = ("random_forest", "hist_gb", "xgboost")
+    candidate_models: tuple = ("linear", "ridge", "random_forest", "hist_gb", "xgboost", "ensemble")
     returns_policy: str = "reject"
     source_grain: str = "period"
     random_state: int = 42
@@ -27,7 +27,7 @@ class TenantConfig:
             raise ValueError("Use a short horizon: 1-3 months or 1-30 days")
         if not 2 <= self.backtest_folds <= 5:
             raise ValueError("backtest_folds must be between 2 and 5")
-        if not self.candidate_models or set(self.candidate_models) - {"random_forest", "hist_gb", "xgboost"}:
+        if not self.candidate_models or set(self.candidate_models) - {"linear", "ridge", "random_forest", "hist_gb", "xgboost", "ensemble"}:
             raise ValueError("Unsupported candidate_models")
         if self.returns_policy not in {"reject", "exclude", "subtract"}:
             raise ValueError("returns_policy must be reject, exclude or subtract")

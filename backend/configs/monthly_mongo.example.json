@@ -5,7 +5,7 @@
   "frequency": "MS",
   "horizon": 3,
   "backtest_folds": 2,
-  "candidate_models": ["random_forest", "hist_gb", "xgboost"],
+  "candidate_models": ["linear", "ridge", "random_forest", "hist_gb", "xgboost", "ensemble"],
   "returns_policy": "reject",
   "source_grain": "period"
 }

@@ -6,6 +6,7 @@ import json
 import math
 import os
 from pathlib import Path
+import time
 from uuid import uuid4
 
 import joblib
@@ -84,9 +85,6 @@ def _run_unlocked(cfg, store, models_dir=Path("backend/models"), *, load_id=None
         result.update({"config": asdict(cfg), "load_id": load_id, "quality": quality,
                        "data_cutoff": history.sale_date.max().date().isoformat(),
                        "features": FEATURES, "random_state": cfg.random_state})
-        if model is None:
-            store.save_run(cfg.tenant_id, load_id, run_id, result)
-            return {"run_id": run_id, "status": "rejected", **result}
         target_dates = pd.date_range(history.sale_date.max(), periods=cfg.horizon + 1, freq=cfg.frequency)[1:]
         prediction = forecast(model, history, target_dates, cfg)
         directory = Path(models_dir) / cfg.tenant_id / run_id
@@ -95,7 +93,7 @@ def _run_unlocked(cfg, store, models_dir=Path("backend/models"), *, load_id=None
         import numpy
         result["library_versions"] = {"sklearn": sklearn.__version__, "pandas": pd.__version__,
                                       "numpy": numpy.__version__, "joblib": joblib.__version__}
-        if result["model_type"] == "xgboost":
+        if result["model_type"] in {"xgboost", "ensemble"}:
             import xgboost
             result["library_versions"]["xgboost"] = xgboost.__version__
         result["model_parameters"] = {k: (str(v) if isinstance(v, float) and not math.isfinite(v) else v)
@@ -106,9 +104,11 @@ def _run_unlocked(cfg, store, models_dir=Path("backend/models"), *, load_id=None
                      "model": model, "metadata": result}, directory / "model.joblib")
         (directory / "metadata.json").write_text(json.dumps(result, indent=2, allow_nan=False), encoding="utf-8")
         prediction.to_csv(directory / "forecasts.csv", index=False)
-        # Only this transaction makes the model/version visible as promoted.
+        # Save predictions for review even when the model fails the baseline gate;
+        # save_run records that version as unvalidated rather than promoted.
         store.save_run(cfg.tenant_id, load_id, run_id, result, prediction)
-        return {"run_id": run_id, "status": "promoted", "forecast_rows": len(prediction), **result}
+        return {"run_id": run_id, "status": result["status"],
+                "forecast_rows": len(prediction), **result}
     except Exception as exc:
         result.update({"status": "failed", "passed": False,
                        "error_type": type(exc).__name__, "load_id": load_id})
@@ -120,6 +120,24 @@ def run(cfg, store, models_dir=Path("backend/models"), *, load_id=None):
     """Run one tenant job at a time; PostgreSQL advisory locks span the full job."""
     with store.tenant_lock(cfg.tenant_id):
         return _run_unlocked(cfg, store, models_dir, load_id=load_id)
+
+
+def process_training_job(store, models_dir=Path("backend/models")):
+    """Claim and execute one durable upload-triggered training job."""
+    job = store.claim_training_job()
+    if job is None:
+        return None
+    try:
+        saved = store.read_upload_config(job["tenant_id"], job["load_id"])
+        if saved is None:
+            raise ValueError("Upload configuration is missing")
+        result = run(TenantConfig(**saved), store, models_dir, load_id=job["load_id"])
+        store.finish_training_job(job["job_id"], result["status"], result)
+        return {"job_id": job["job_id"], **result}
+    except Exception as exc:
+        failure = {"status": "failed", "error_type": type(exc).__name__, "message": str(exc)}
+        store.finish_training_job(job["job_id"], "failed", failure)
+        return {"job_id": job["job_id"], **failure}
 
 
 def load_model(path, tenant_id):
@@ -146,12 +164,14 @@ def demo(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["init", "check", "demo", "run", "run-upload", "clean", "accuracy"])
+    parser.add_argument("command", choices=["init", "check", "demo", "run", "run-upload", "work", "clean", "accuracy"])
     parser.add_argument("--tenant-id", help="Tenant owning the uploaded CSV")
     parser.add_argument("--config", type=Path)
     parser.add_argument("--load-id", help="Re-clean/retrain an existing preserved load")
     parser.add_argument("--output", type=Path, default=Path("data/forecast_demo.csv"))
     parser.add_argument("--models-dir", type=Path, default=Path("backend/models"))
+    parser.add_argument("--poll-seconds", type=float, default=2.0,
+                        help="Idle poll interval for the persistent work command")
     args = parser.parse_args()
     if args.command == "demo":
         demo(args.output)
@@ -180,6 +200,16 @@ def main():
             result = run(cfg, store, args.models_dir, load_id=args.load_id)
             print(json.dumps(result, indent=2, default=str, allow_nan=False))
             return
+        if args.command == "work":
+            if args.poll_seconds < 0.1:
+                parser.error("--poll-seconds must be at least 0.1")
+            print("Forecast worker started; waiting for tenant upload jobs", flush=True)
+            while True:
+                result = process_training_job(store, args.models_dir)
+                if result is None:
+                    time.sleep(args.poll_seconds)
+                else:
+                    print(json.dumps(result, indent=2, default=str, allow_nan=False), flush=True)
         if args.config is None:
             parser.error("--config is required")
         cfg = TenantConfig.load(args.config)

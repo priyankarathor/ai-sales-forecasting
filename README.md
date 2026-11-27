@@ -1,5 +1,13 @@
 # Sales Forecasting API
 
+## Tenant business-planning API
+
+Tenant-authenticated endpoints support lead tracking, event results, sales
+activity and forecast-based production quantity calculations alongside the
+existing demand forecasting APIs. Setup and endpoint details:
+[business-planning API guide](docs/business-planning-api.md). Run the additive
+schema init command after updating the backend.
+
 ## Local PostgreSQL company and CSV API
 
 Company registration, authenticated CSV uploads, upload history and saved
@@ -13,6 +21,19 @@ evaluation, an untouched final baseline gate, per-tenant versioned models,
 append-only forecasts, and later actual-vs-forecast accuracy reports.
 Run separately from existing HTTP routes. Setup, commands and current limits:
 [forecasting worker](docs/forecasting-worker.md).
+
+## File-based sales and raw-material planning
+
+For CSV/Excel uploads (including multi-sheet workbooks), use the standalone
+monthly planning pipeline. It profiles inputs, forecasts demand, and writes a
+multi-sheet Excel model/forecast/BOM workbook:
+
+```powershell
+python -m ml.sales_file_pipeline --input-dir data/uploads --output artifacts/sales_plan.xlsx
+```
+
+See [file sales planning](docs/file-sales-planning.md) for input rules,
+interactive ambiguity prompts, wastage settings, and output-sheet details.
 
 ## Vercel deployment: monthly inference
 
