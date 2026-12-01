@@ -32,20 +32,37 @@ Open `http://127.0.0.1:8000/docs` and find **PostgreSQL forecasting**.
 For local development, use `127.0.0.1` in the browser. `0.0.0.0` is a
 server listen address and is not a valid browser destination.
 
-## Register a company
+## Super-admin creates a tenant account
 
-`POST /sql/tenants` with JSON:
+Set a long random `SUPER_ADMIN_API_KEY` in `.env` before starting the API. The
+super-admin calls the provisioning API with `X-Super-Admin-Key`; the value is
+never returned by an endpoint. Keep this key on the admin server and do not
+put it in the React app or commit it.
+
+`GET /sql/tenants` lists registered companies for the company selector.
+It uses the same `X-Super-Admin-Key` header. When the API returns one company,
+the setup page can select that company automatically; with multiple companies,
+show the list for the admin to choose from.
+
+`POST /sql/tenants` creates a company with JSON:
 
 ```json
 {"tenant_id": "acme", "company_name": "Acme Ltd"}
 ```
 
-The response returns an `api_key` once. Save it. Only its SHA-256 hash is stored.
-Use Swagger's **Authorize** button to supply it as `X-Tenant-Key` for all of
-that company's uploads and reads. A different tenant's key cannot access the
-data. Tenant IDs already created by the CLI cannot be claimed by registration.
-This registers a company and issues a company key; it does not create individual
-user accounts or implement password login/key recovery.
+```http
+POST /sql/tenants
+Content-Type: application/json
+X-Super-Admin-Key: <SUPER_ADMIN_API_KEY>
+```
+
+The response returns the new tenant's `api_key` once. Deliver it securely to
+that user and save it; only its SHA-256 hash is stored. This key is the tenant
+login credential: send it as `X-Tenant-Key` on that tenant's Excel/CSV upload
+and data requests. A different tenant's key cannot access the data. Tenant IDs
+already created by the CLI cannot be claimed. This provisions a tenant/company
+account with an API key; it does not create email/password accounts or provide
+password login and key recovery.
 
 ## Add products and reusable column mappings
 
@@ -71,7 +88,7 @@ Save a column mapping with `POST /sql/tenants/acme/mappings`:
 Retrieve mappings with `GET /sql/tenants/acme/mappings`. Mapping values must
 match spreadsheet headers exactly; the mapping does not translate product IDs.
 
-## Upload a complete sales CSV or XLSX
+## Upload a complete sales CSV or XLSX sheet
 
 `POST /sql/tenants/acme/upload-csv` is multipart form-data:
 

@@ -1,0 +1,41 @@
+services:
+  - type: web
+    name: sales-forecast-api
+    runtime: python
+    plan: free
+    region: singapore
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m ml.forecasting.worker init && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health/live
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.4
+      - key: FORECAST_DATABASE_URL
+        fromDatabase:
+          name: sales-forecast-db
+          property: connectionString
+      - key: SUPER_ADMIN_API_KEY
+        generateValue: true
+
+  - type: worker
+    name: sales-forecast-worker
+    runtime: python
+    plan: free
+    region: singapore
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m ml.forecasting.worker init && python -m ml.forecasting.worker work --models-dir backend/models
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.4
+      - key: FORECAST_DATABASE_URL
+        fromDatabase:
+          name: sales-forecast-db
+          property: connectionString
+
+databases:
+  - name: sales-forecast-db
+    plan: free
+    region: singapore
+    postgresMajorVersion: "17"
+    databaseName: sales_forecast
+    user: sales_forecast

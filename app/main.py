@@ -22,7 +22,7 @@ app = FastAPI(
 # React/Vite local origins allow karein; custom origins CORS_ORIGINS mein dein.
 app.add_middleware(CORSMiddleware, allow_origins=[origin.strip() for origin in os.getenv(
     "CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173"
-).split(",") if origin.strip()], allow_methods=["GET", "POST", "PUT", "OPTIONS"], allow_headers=["Content-Type", "Authorization", "X-Tenant-Key"])
+).split(",") if origin.strip()], allow_methods=["GET", "POST", "PUT", "OPTIONS"], allow_headers=["Content-Type", "Authorization", "X-Tenant-Key", "X-Super-Admin-Key"])
 
 app.include_router(product_router)
 app.include_router(sales_router)

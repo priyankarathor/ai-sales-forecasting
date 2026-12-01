@@ -1,8 +1,10 @@
 """Tenant registration and SQL snapshot APIs; model training stays in the worker."""
 from dataclasses import asdict
+import hmac
 from io import BytesIO
 import json
 import logging
+import os
 from typing import Annotated, Literal
 from uuid import uuid4
 
@@ -15,6 +17,7 @@ from ml.forecasting.config import TenantConfig
 
 router = APIRouter(prefix="/sql", tags=["PostgreSQL forecasting"])
 api_key = APIKeyHeader(name="X-Tenant-Key", auto_error=False)
+super_admin_key = APIKeyHeader(name="X-Super-Admin-Key", auto_error=False)
 logger = logging.getLogger(__name__)
 
 
@@ -86,13 +89,30 @@ def tenant_store(tenant_id: str, key: Annotated[str | None, Depends(api_key)],
     return store
 
 
+def require_super_admin(key: Annotated[str | None, Depends(super_admin_key)]):
+    from dotenv import load_dotenv
+    load_dotenv()
+    expected = os.getenv("SUPER_ADMIN_API_KEY", "").strip()
+    if not expected:
+        raise HTTPException(503, "Super-admin access is not configured")
+    if not key or not hmac.compare_digest(key, expected):
+        raise HTTPException(401, "Invalid super-admin key")
+
+
 @router.post("/tenants", status_code=201)
-def register_company(request: CompanyRegistration, store=Depends(get_store)):
+def register_company(request: CompanyRegistration, _: Annotated[None, Depends(require_super_admin)],
+                     store=Depends(get_store)):
     from sqlalchemy.exc import IntegrityError
     try:
         return store.register_tenant(request.tenant_id, request.company_name)
     except IntegrityError:
         raise HTTPException(409, "Tenant ID already exists; choose a different ID") from None
+
+
+@router.get("/tenants")
+def list_companies(_: Annotated[None, Depends(require_super_admin)], store=Depends(get_store)):
+    """List companies for the super-admin company selector."""
+    return store.list_tenants()
 
 
 @router.post("/tenants/{tenant_id}/upload-csv", status_code=201)

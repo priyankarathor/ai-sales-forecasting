@@ -2,6 +2,7 @@
 import asyncio
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -17,6 +18,9 @@ from routes.tenant_forecasts import get_store, router
 
 class TenantAPITests(unittest.TestCase):
     def setUp(self):
+        self.admin_key = "test-super-admin-key"
+        self.previous_admin_key = os.environ.get("SUPER_ADMIN_API_KEY")
+        os.environ["SUPER_ADMIN_API_KEY"] = self.admin_key
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.store = ForecastStore(f"sqlite:///{(self.root / 'test.sqlite').as_posix()}")
@@ -28,12 +32,18 @@ class TenantAPITests(unittest.TestCase):
     def tearDown(self):
         self.store.engine.dispose()
         self.temp.cleanup()
+        if self.previous_admin_key is None:
+            os.environ.pop("SUPER_ADMIN_API_KEY", None)
+        else:
+            os.environ["SUPER_ADMIN_API_KEY"] = self.previous_admin_key
 
-    def request(self, method, path, body=b"", content_type="application/json", key=None):
+    def request(self, method, path, body=b"", content_type="application/json", key=None, admin_key=None):
         messages = []
         headers = [(b"content-type", content_type.encode())]
         if key:
             headers.append((b"x-tenant-key", key.encode()))
+        if admin_key:
+            headers.append((b"x-super-admin-key", admin_key.encode()))
 
         async def perform():
             async def receive():
@@ -52,7 +62,7 @@ class TenantAPITests(unittest.TestCase):
 
     def register(self, tenant="acme"):
         status, body = self.request("POST", "/sql/tenants", json.dumps(
-            {"tenant_id": tenant, "company_name": "Acme Ltd"}).encode())
+            {"tenant_id": tenant, "company_name": "Acme Ltd"}).encode(), admin_key=self.admin_key)
         self.assertEqual(status, 201, body)
         return body["api_key"]
 
@@ -67,10 +77,16 @@ class TenantAPITests(unittest.TestCase):
                             "multipart/form-data; boundary=test", key)
 
     def test_registration_authentication_and_duplicate_conflict(self):
+        status, _ = self.request("POST", "/sql/tenants", b'{"tenant_id":"noauth","company_name":"No Auth"}')
+        self.assertEqual(status, 401)
+        self.assertEqual(self.request("GET", "/sql/tenants", admin_key=self.admin_key), (200, []))
         key = self.register()
+        self.assertEqual(self.request("GET", "/sql/tenants", admin_key=self.admin_key),
+                         (200, [{"tenant_id": "acme", "company_name": "Acme Ltd"}]))
         self.assertTrue(self.store.authenticate("acme", key))
         self.assertFalse(self.store.authenticate("other", key))
-        status, _ = self.request("POST", "/sql/tenants", b'{"tenant_id":"acme","company_name":"Other"}')
+        status, _ = self.request("POST", "/sql/tenants", b'{"tenant_id":"acme","company_name":"Other"}',
+                                 admin_key=self.admin_key)
         self.assertEqual(status, 409)
         for supplied in (None, "wrong"):
             self.assertEqual(self.request("GET", "/sql/tenants/acme/loads", key=supplied)[0], 401)

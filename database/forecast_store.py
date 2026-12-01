@@ -78,13 +78,24 @@ class ForecastStore:
         url = url or os.environ.get("FORECAST_DATABASE_URL")
         if not url:
             raise ValueError("Set FORECAST_DATABASE_URL for the application-owned database")
+        # Render Postgres provides a `postgresql://` URL. This project uses
+        # psycopg 3, so select its SQLAlchemy dialect explicitly.
+        if url.startswith("postgres://"):
+            url = "postgresql+psycopg://" + url[len("postgres://"):]
+        elif url.startswith("postgresql://"):
+            url = "postgresql+psycopg://" + url[len("postgresql://"):]
         self.engine = create_engine(url, pool_pre_ping=True)
 
     def create_schema(self):
         # Import add-on tables before create_all so existing databases receive
         # the additive CRM and operations tables during the explicit init step.
         from database import planning_store  # noqa: F401
-        metadata.create_all(self.engine)
+        # Both the API and worker may initialize on their first deployment.
+        # Serialize PostgreSQL DDL so their create_all calls cannot race.
+        with self.engine.begin() as conn:
+            if self.engine.dialect.name == "postgresql":
+                conn.exec_driver_sql("SELECT pg_advisory_xact_lock(19873421, 604211)")
+            metadata.create_all(conn)
 
     @contextmanager
     def tenant_lock(self, tenant_id):
@@ -119,6 +130,14 @@ class ForecastStore:
                 api_key_hash=hashlib.sha256(key.encode()).hexdigest(),
                 created_at=datetime.now(timezone.utc)))
         return {"tenant_id": tenant_id, "company_name": company_name, "api_key": key}
+
+    def list_tenants(self):
+        """List registered companies for the super-admin workspace selector."""
+        with self.engine.connect() as conn:
+            rows = conn.execute(select(tenant_profiles.c.tenant_id,
+                tenant_profiles.c.company_name).order_by(tenant_profiles.c.company_name,
+                tenant_profiles.c.tenant_id)).mappings()
+            return [dict(row) for row in rows]
 
     def authenticate(self, tenant_id, key):
         with self.engine.connect() as conn:
