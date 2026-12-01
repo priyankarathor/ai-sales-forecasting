@@ -16,6 +16,8 @@ services:
           property: connectionString
       - key: SUPER_ADMIN_API_KEY
         generateValue: true
+      - key: CORS_ORIGINS
+        value: https://ai-sales-forecasting-beta.vercel.app,http://localhost:3000,http://127.0.0.1:3000
 
   - type: worker
     name: sales-forecast-worker
